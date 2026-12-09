@@ -15,6 +15,7 @@ from feedgen.feed import FeedGenerator
 from jinja2 import Environment, FileSystemLoader
 from transliterate import translit
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 ######################################################################################
 i18n={"Search":"Search","switchTheme":"switch theme","home":"home","comments":"comments","run":"run ","days":" day(s)","Previous":"Previous","Next":"Next"}
 i18nCN={"Search":"搜索","switchTheme":"切换主题","home":"首页","comments":"评论","run":"网站运行 ","days":" 天","Previous":"上一页","Next":"下一页"}
@@ -330,7 +331,7 @@ class GMEEK():
             self.blogBase[listJsonName][postNum]["postUrl"]=urllib.parse.quote(gen_Html[len(self.root_dir):])
 
             self.blogBase[listJsonName][postNum]["postSourceUrl"]="https://github.com/"+options.repo_name+"/issues/"+str(issue.number)
-            self.blogBase[listJsonName][postNum]["commentNum"]=issue.get_comments().totalCount
+            self.blogBase[listJsonName][postNum]["commentNum"]=issue.comments
 
             if issue.body==None:
                 self.blogBase[listJsonName][postNum]["description"]=''
@@ -400,6 +401,9 @@ class GMEEK():
                 f.write(issue.body)
             f.close()
             return listJsonName
+        else:
+            print("WARNING: issue #%d '%s' has no labels, skipped" % (issue.number, issue.title))
+            return None
 
     def runAll(self):
         print("====== start create static html ======")
@@ -409,11 +413,9 @@ class GMEEK():
         for issue in issues:
             self.addOnePostJson(issue)
 
-        for issue in self.blogBase["postListJson"].values():
-            self.createPostHtml(issue)
-
-        for issue in self.blogBase["singeListJson"].values():
-            self.createPostHtml(issue)
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            list(executor.map(self.createPostHtml, list(self.blogBase["postListJson"].values())))
+            list(executor.map(self.createPostHtml, list(self.blogBase["singeListJson"].values())))
 
         self.createPlistHtml()
         self.createFeedXml()
@@ -424,12 +426,32 @@ class GMEEK():
         issue=self.repo.get_issue(int(number_str))
         if issue.state == "open":
             listJsonName=self.addOnePostJson(issue)
+            if listJsonName is None:
+                print("====== issue has no labels, skipped ======")
+                return
             self.createPostHtml(self.blogBase[listJsonName]["P"+number_str])
             self.createPlistHtml()
             self.createFeedXml()
             print("====== create static html end ======")
         else:
-            print("====== issue is closed ======")
+            print("====== issue is closed, removing post ======")
+            postNum="P"+number_str
+            for listJsonName in ("postListJson","singeListJson"):
+                if postNum in self.blogBase[listJsonName]:
+                    htmlDir=self.blogBase[listJsonName][postNum].get("htmlDir","")
+                    if htmlDir and os.path.exists(htmlDir):
+                        os.remove(htmlDir)
+                        print("removed "+htmlDir)
+                    del self.blogBase[listJsonName][postNum]
+                    print("removed "+postNum+" from "+listJsonName)
+            mdFileName=re.sub(r'[<>:/\\|?*\"]|[\0-\31]', '-', issue.title)
+            mdPath=self.backup_dir+mdFileName+".md"
+            if os.path.exists(mdPath):
+                os.remove(mdPath)
+                print("removed "+mdPath)
+            self.createPlistHtml()
+            self.createFeedXml()
+            print("====== create static html end ======")
 
     def createFileName(self,issue,useLabel=False):
         if useLabel==True:
